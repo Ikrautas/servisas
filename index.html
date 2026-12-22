@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="lt"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ikrautas Servisas</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ikrautas Servisas">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#fff;color:#13224a;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:30rem;margin:auto;padding:1.2rem}
+header{display:flex;align-items:center;gap:.7rem}header img{width:48px}h1{font-size:1.4rem}
+input,select,button{font:inherit;width:100%;min-height:46px;padding:.5rem;margin:.25rem 0 .7rem;border:1px solid #c5cedb;border-radius:10px;background:#fff;color:#13224a}
+input[type=date]{-webkit-appearance:none;appearance:none;display:block}
+button{background:#13224a;color:#fff;font-weight:600}button:disabled{opacity:.4}
+.two{display:flex;gap:.7rem}.two label{flex:1}
+#status{border-left:8px solid #5ec0c4;padding:.6rem .9rem;margin-bottom:.7rem}#status.busy{border-color:#b4351f}
+li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;border-bottom:1px solid #e3e8ef;padding:.4rem 0;overflow-wrap:anywhere}
+ul{list-style:none;padding:0}li button{width:auto;margin:0}
+</style></head><body><main>
+<header><img src="apple-touch-icon.png" alt=""><h1>Ikrautas Servisas</h1></header>
+<section id="login" hidden>
+  <label>Darbo el. paštas<input id="email" type="email" autocomplete="email" placeholder="vardas@ikrautas.lt"></label>
+  <button id="send">Gauti kodą</button>
+  <div id="step2" hidden><label>Kodas iš el. laiško<input id="code" inputmode="numeric" autocomplete="one-time-code"></label>
+  <button id="verify">Prisijungti</button></div>
+</section>
+<section id="app" hidden>
+  <h2>Serviso Caddy</h2>
+  <label>Diena<input id="day" type="date"></label>
+  <div class="two"><label>Nuo<select id="from"></select></label><label>Trukmė<select id="len"></select></label></div>
+  <div id="status" role="status"></div>
+  <button id="book">Rezervuoti Serviso Caddy</button>
+  <h2>Dienos rezervacijos</h2><ul id="list"></ul>
+  <button id="out">Atsijungti</button>
+</section>
+<p id="msg" role="status"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id), t=h=>String(h).padStart(2,'0')+':00';
+const db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+const say=m=>$('msg').textContent=m||'';
+let user=null, rows=[], ok=false;
+const email=()=>$('email').value.trim().toLowerCase();
+const d=new Date(); d.setMinutes(d.getMinutes()-d.getTimezoneOffset());
+$('day').value=$('day').min=d.toISOString().slice(0,10);
+for(let h=0;h<24;h++)$('from').add(new Option(t(h),h));
+for(let n=1;n<=12;n++)$('len').add(new Option(n+' val.',n));
+$('from').value=new Date().getHours();
+const at=h=>{const x=new Date($('day').value+'T00:00');x.setHours(h);return x};
+const sel=()=>{const a=at(+$('from').value);return [a,new Date(+a+$('len').value*36e5)]};
+const fmt=x=>new Date(x).toLocaleString('lt-LT',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+const over=(r,a,b)=>new Date(r.starts_at)<b&&new Date(r.ends_at)>a;
+
+$('send').onclick=async()=>{
+  if(!/^[^@\s]+@ikrautas\.lt$/.test(email()))return say('Prisijungti galima tik su @ikrautas.lt el. paštu.');
+  const {error}=await db.auth.signInWithOtp({email:email()});
+  if(error)return say('Nepavyko išsiųsti kodo. Bandykite vėliau.');
+  $('step2').hidden=false;say('Kodą išsiuntėme el. paštu.');
+};
+$('verify').onclick=async()=>{
+  const {error}=await db.auth.verifyOtp({email:email(),token:$('code').value.trim(),type:'email'});
+  say(error?'Neteisingas arba nebegaliojantis kodas.':'');
+};
+$('out').onclick=()=>db.auth.signOut();
+
+function render(){
+  const [a,b]=sel(),hit=rows.filter(r=>over(r,a,b)),past=b<=new Date();
+  const today=rows.filter(r=>over(r,at(0),at(24)));
+  let text;
+  if(!ok)text='Įkeliama…';
+  else if(hit.length){
+    let f=new Date(hit[0].ends_at);
+    for(const r of rows)if(new Date(r.starts_at)<=f&&new Date(r.ends_at)>f)f=new Date(r.ends_at);
+    text='Užimta. Rezervavo: '+hit.map(r=>r.email).join(', ')+'. Vėl laisvas nuo '+fmt(f)+'.';
+  }else if(past)text='Šis laikas jau praėjo.';
+  else text='Laisva. Iki '+fmt(b)+'.';
+  $('status').textContent=text;$('status').className=hit.length?'busy':'';
+  $('book').disabled=!ok||past||hit.length>0;
+  $('list').textContent=ok&&!today.length?'Rezervacijų nėra.':'';
+  for(const r of today){
+    const li=document.createElement('li');li.textContent=fmt(r.starts_at)+' – '+fmt(r.ends_at)+' '+r.email;
+    if(r.user_id===user.id){const c=document.createElement('button');c.textContent='Atšaukti';
+      c.onclick=async()=>{const {error}=await db.from('bookings').delete().eq('id',r.id);say(error?'Atšaukti nepavyko.':'Rezervacija atšaukta.');load()};li.append(c)}
+    $('list').append(li);
+  }
+}
+let seq=0;
+async function load(){
+  const n=++seq;ok=false;render();
+  const {data,error}=await db.from('bookings').select().gt('ends_at',at(0).toISOString()).lt('starts_at',at(192).toISOString()).order('starts_at');
+  if(n!==seq)return;
+  if(error)return say('Nepavyko įkelti rezervacijų.');
+  rows=data;ok=true;render();
+}
+$('book').onclick=async()=>{
+  if(!$('day').value)return say('Pasirinkite dieną.');
+  $('book').disabled=true;
+  const {error}=await db.from('bookings').insert({starts_at:sel()[0].toISOString(),ends_at:sel()[1].toISOString()});
+  say(error?(error.code==='23P01'?'Šį laiką ką tik užėmė.':'Rezervuoti nepavyko.'):'Rezervuota.');
+  load();
+};
+$('day').onchange=load;$('from').onchange=$('len').onchange=render;
+db.auth.onAuthStateChange((_,s)=>{
+  user=s&&s.user;$('login').hidden=!!user;$('app').hidden=!user;
+  if(user)setTimeout(load);
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&user)load()});
+</script></body></html>
