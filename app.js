@@ -105,6 +105,26 @@ function showLogin() {
   $('code-form').hidden = true;
   $('pass-form').hidden = true;
 }
+// Laukiantis kodas prisimenamas valandą: grįžus iš pašto ar perkrovus puslapį jį vis tiek galima įvesti.
+const waiting = {
+  get() {
+    try {
+      const w = JSON.parse(localStorage.getItem('login-waiting'));
+      return w && Date.now() - w.at < HOUR ? w.email : null;
+    } catch { return null; }
+  },
+  set(email) { try { localStorage.setItem('login-waiting', JSON.stringify({ email, at: Date.now() })); } catch {} },
+  clear() { try { localStorage.removeItem('login-waiting'); } catch {} },
+};
+function showCode(email) {
+  showLogin();
+  $('email').value = email;
+  $('code-email').textContent = email;
+  $('email-form').hidden = true;
+  $('code-form').hidden = false;
+  $('code').value = '';
+  $('code').focus();
+}
 // Kodas įvestas – toliau slaptažodis. Praėjus 30 dienų pradedama nuo kodo.
 async function passwordStep() {
   const s = await rpc('login_state');
@@ -145,24 +165,24 @@ $('pass-back').addEventListener('click', async () => { await db.auth.signOut({ s
 $('email-form').addEventListener('submit', (e) => {
   e.preventDefault();
   act(e.submitter, 'login-msg', async () => {
-    const { error } = await db.auth.signInWithOtp({ email: loginEmail() });
-    if (error) fail(error.status === 429 ? 'Per daug bandymų. Palaukite kelias minutes ir bandykite vėl.' : 'Nepavyko išsiųsti kodo. Pabandykite vėliau.');
-    $('code-email').textContent = loginEmail();
-    $('email-form').hidden = true;
-    $('code-form').hidden = false;
-    $('code').value = '';
-    $('code').focus();
+    const email = loginEmail();
+    const { error } = await db.auth.signInWithOtp({ email });
+    if (error && error.status !== 429) fail('Nepavyko išsiųsti kodo. Pabandykite vėliau.');
+    if (!error) waiting.set(email);
+    showCode(email);
+    if (error) fail('Naują kodą bus galima siųsti vėliau. Jei kodas jau atėjo, įveskite jį iš naujausio laiško.');
   });
 });
 $('code-form').addEventListener('submit', (e) => {
   e.preventDefault();
   act(e.submitter, 'login-msg', async () => {
     const { error } = await db.auth.verifyOtp({ email: loginEmail(), token: $('code').value.replace(/\s/g, ''), type: 'email' });
-    if (error) fail('Kodas neteisingas arba nebegalioja.');
+    if (error) fail(error.status === 429 ? 'Per daug bandymų. Palaukite kelias minutes.' : 'Kodas neteisingas arba nebegalioja.');
+    waiting.clear();
     await passwordStep();
   });
 });
-$('code-back').addEventListener('click', () => { say('login-msg'); showLogin(); });
+$('code-back').addEventListener('click', () => { waiting.clear(); say('login-msg'); showLogin(); });
 $('logout').addEventListener('click', (e) => act(e.target, 'msg', async () => {
   await db.auth.signOut({ scope: 'local' });
   state = null;
@@ -608,4 +628,5 @@ document.addEventListener('visibilitychange', background);
 
 const { data: { session } } = await db.auth.getSession();
 if (session) passwordStep().catch((e) => { showLogin(); say('login-msg', e.message); });
+else if (waiting.get()) showCode(waiting.get());
 else showLogin();
