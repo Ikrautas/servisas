@@ -1,6 +1,6 @@
 // Kad programa atsidarytų be interneto. Keičiant puslapį, čia atnaujinami ir numeriai (?v=).
-const CACHE = 'servisas-7';
-const SHELL = ['./', 'style.css?v=6', 'app.js?v=7', 'config.js', 'manifest.webmanifest', 'icon-512.png', 'apple-touch-icon.png'];
+const CACHE = 'servisas-8';
+const SHELL = ['./', 'style.css?v=6', 'app.js?v=8', 'config.js', 'manifest.webmanifest', 'icon-512.png', 'apple-touch-icon.png'];
 const LIBS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js',
   'https://cdn.jsdelivr.net/npm/@fontsource-variable/roboto@5.2.5/files/roboto-latin-wght-normal.woff2',

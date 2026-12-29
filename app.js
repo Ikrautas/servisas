@@ -51,7 +51,8 @@ function fail(message, code) {
 async function getSession() {
   if (!navigator.onLine) fail(OFFLINE, 'OFFLINE');
   const { data: { session }, error } = await db.auth.getSession();
-  if (!session && error) fail(OFFLINE, 'OFFLINE');
+  // Kitos klaidos reiškia, kad prisijungimas nebegalioja.
+  if (!session && error?.name === 'AuthRetryableFetchError') fail(OFFLINE, 'OFFLINE');
   return session;
 }
 // Duomenų bazės funkcija. Lietuviški pranešimai ateina iš jos su kodu P0001.
@@ -800,8 +801,12 @@ navigator.serviceWorker?.register('sw.js', { updateViaCache: 'none' }).catch(() 
 openSaved();
 try {
   if (await getSession()) await passwordStep();
-  else if (waiting.get()) showCode(waiting.get());
-  else showLogin();
+  else {
+    const expired = !!state;
+    if (waiting.get()) showCode(waiting.get());
+    else showLogin();
+    if (expired) say('login-msg', 'Prisijunkite iš naujo.');
+  }
 } catch (e) {
   if (e.code === 'OFFLINE' && state) setOffline(true);
   else {
