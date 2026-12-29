@@ -7,6 +7,12 @@ let tickets = [];
 let scope = 'mine';
 let clockOffset = 0; // serverio ir telefono laikrodžių skirtumas
 let weekOffset = 0;
+const picked = new Map(); // rezervacijai pasirinkti ticketai: id -> pavadinimas
+let untilTouched = false;
+let viewing = null; // administratoriui: kolega, kurio darbas rodomas (tik peržiūra)
+let colleagues = [];
+let openTicket = null;
+const contacts = new Map(); // ticketo id -> kontaktai, laikomi tik kol atidarytas puslapis
 
 const now = () => Date.now() + clockOffset;
 const time = (t) => new Date(t).toLocaleTimeString('lt-LT', { hour: '2-digit', minute: '2-digit' });
@@ -122,6 +128,11 @@ $('logout').addEventListener('click', (e) => act(e.target, 'msg', async () => {
   await db.auth.signOut();
   state = null;
   tickets = [];
+  viewing = null;
+  colleagues = [];
+  openTicket = null;
+  contacts.clear();
+  for (const id of ['tickets', 'entries', 'bookings', 'b-tickets', 'view-as', 'week']) $(id).replaceChildren();
   showLogin();
 }));
 
@@ -147,6 +158,8 @@ $('install-close').addEventListener('click', () => hint.hide());
 async function refresh() {
   state = await rpc('app_state');
   clockOffset = state.now - Date.now();
+  if (viewing) Object.assign(viewing, await rpc('admin_view', { p_email: viewing.email }));
+  renderAdmin();
   renderTimer();
   renderEntries();
   renderCaddy();
@@ -156,11 +169,14 @@ async function loadTickets(fresh) {
   try {
     const data = await monday({ action: 'tickets', fresh: !!fresh });
     tickets = data.tickets;
+    colleagues = data.colleagues ?? [];
+    if (fresh) contacts.clear();
+    renderAdmin();
     $('setup').hidden = !data.missing.length;
     $('setup').textContent = `monday lentoje trūksta stulpelių: ${data.missing.join(', ')}. Kol jų nėra, dalis laiko į monday nepatenka.`;
-    if (!tickets.some((t) => t.mine)) setScope('all');
+    if (scope === 'mine' && !viewing && !tickets.some((t) => t.mine)) setScope('all');
     renderTickets();
-    renderTicketOptions();
+    renderPicker();
   } catch (e) {
     if (!tickets.length) $('tickets').replaceChildren(el('li', { className: 'err', textContent: e.message }));
     else say('msg', e.message);
@@ -176,6 +192,36 @@ async function open() {
   loadTickets();
 }
 
+/* Kolegų peržiūra. Teisę tikrina duomenų bazė ir funkcija, čia tik rodymas. */
+const isMine = (t) => (viewing ? !!t.owners?.includes(viewing.email) : t.mine);
+function renderAdmin() {
+  $('admin').hidden = !state?.isAdmin;
+  if (!state?.isAdmin) return;
+  const names = new Map(state.colleagues.map((email) => [email, person(email)]));
+  for (const c of colleagues) names.set(c.email, c.name);
+  names.delete(state.email);
+  if (viewing) names.set(viewing.email, viewing.name);
+  const list = [...names].sort((a, b) => a[1].localeCompare(b[1], 'lt'));
+  $('view-as').replaceChildren(new Option('Mano', ''), ...list.map(([email, name]) => new Option(name, email)));
+  $('view-as').value = viewing?.email ?? '';
+  $('view-info').textContent = !viewing ? ''
+    : viewing.timer ? `Dabar dirba: ${viewing.timer.ticketName}, nuo ${time(viewing.timer.startedAt)}. Tik peržiūra.` : 'Dabar laikas neskaičiuojamas. Tik peržiūra.';
+  $('admin').classList.toggle('on', !!viewing);
+  document.querySelector('[data-scope=mine]').textContent = viewing?.name ?? 'Mano';
+}
+$('view-as').addEventListener('change', (e) => act(e.target, 'msg', async () => {
+  const email = e.target.value;
+  const name = e.target.selectedOptions[0].text;
+  try {
+    viewing = email ? { email, name, ...await rpc('admin_view', { p_email: email }) } : null;
+  } finally {
+    setScope('mine');
+    renderAdmin();
+    renderTickets();
+    renderEntries();
+  }
+}));
+
 /* Darbo laikas */
 function setScope(value) {
   scope = value;
@@ -183,8 +229,17 @@ function setScope(value) {
 }
 function renderTickets() {
   const q = $('search').value.trim().toLowerCase();
-  const list = tickets.filter((t) => (scope === 'all' || t.mine) && (!q || `${t.name} ${t.status} ${t.people}`.toLowerCase().includes(q)));
+  const forgotten = staleTickets();
+  $('stale').hidden = !forgotten.length || scope === 'stale';
+  $('stale-text').textContent = `Ticketai be komentaro ilgiau nei 72 val.: ${forgotten.length}`;
+  const source = scope === 'stale' ? forgotten : tickets.filter((t) => scope === 'all' || isMine(t));
+  const list = source.filter((t) => (!q || `${t.name} ${t.status} ${t.people}`.toLowerCase().includes(q)));
   $('tickets').replaceChildren(...(list.length ? list.map(ticketRow) : [el('li', { textContent: q ? 'Pagal paiešką nieko nerasta.' : 'Atvirų ticketų nėra.' })]));
+}
+// Savi pamiršti ticketai, seniausi viršuje. Kas ticketų neturi, mato visų.
+function staleTickets() {
+  const all = !viewing && !tickets.some((t) => t.mine);
+  return tickets.filter((t) => t.stale && (all || isMine(t))).sort((a, b) => a.lastUpdateAt - b.lastUpdateAt);
 }
 function ticketRow(t) {
   const active = state.timer?.ticketId === t.id;
@@ -200,12 +255,56 @@ function ticketRow(t) {
     }
     window.scrollTo({ top: 0 });
   }));
-  return el('li', {},
-    el('div', { className: 'main' },
-      el('p', { className: 'name' }, el('a', { href: t.url, target: '_blank', rel: 'noopener', textContent: t.name })),
-      el('p', { className: 'sub' }, t.status ? el('span', { className: 'chip', textContent: t.status }) : null, t.people || null)),
+  const opened = openTicket === t.id;
+  const card = el('button', { type: 'button', className: 'main card-open' },
+      el('span', { className: 'name', textContent: t.name }),
+      el('span', { className: 'sub' }, t.status ? el('span', { className: 'chip', textContent: t.status }) : null,
+        t.stale ? el('span', { className: 'chip late', textContent: `Be komentaro ${Math.floor((now() - t.lastUpdateAt) / DAY)} d.` }) : null, t.people || null));
+  card.setAttribute('aria-expanded', opened);
+  card.addEventListener('click', () => {
+    openTicket = opened ? null : t.id;
+    renderTickets();
+    if (!opened) loadContacts(t.id);
+    [...document.querySelectorAll('.card-open')].find((x) => x.dataset.id === t.id)?.focus({ preventScroll: true });
+  });
+  card.dataset.id = t.id;
+  return el('li', { className: opened ? 'opened' : '' }, card,
     el('span', { className: 'num', textContent: t.visitSeconds ? duration(t.visitSeconds * 1000) : '', title: 'Vizito laikas monday' }),
-    button);
+    viewing ? null : button,
+    opened ? contactCard(t) : null);
+}
+// Kliento kontaktai iš ticketo ir susieto „Single Project“.
+async function loadContacts(id) {
+  if (contacts.has(id) && !contacts.get(id).error) return;
+  contacts.delete(id);
+  try {
+    contacts.set(id, await monday({ action: 'contacts', ticketId: id }));
+  } catch (e) {
+    contacts.set(id, { error: e.message });
+  }
+  if (state && openTicket === id) renderTickets();
+}
+// 370…, 86… ir 06… paverčiami į +370…, kad telefonas paskambintų ir iš užsienio.
+function phoneLink(text) {
+  const digits = text.replace(/\D/g, '');
+  const number = text.trim().startsWith('+') ? `+${digits}` : /^370\d{8}$/.test(digits) ? `+${digits}` : /^[80]\d{8}$/.test(digits) ? `+370${digits.slice(1)}` : /^[3-6]\d{7}$/.test(digits) ? `+370${digits}` : digits;
+  return el('a', { href: `tel:${number}`, textContent: number });
+}
+function contactCard(t) {
+  const c = contacts.get(t.id);
+  const box = el('div', { className: 'contacts' });
+  const line = (label, ...content) => box.append(el('div', {}, el('span', { className: 'label', textContent: label }), el('span', { className: 'value' }, ...content)));
+  if (!c) box.append(el('p', { textContent: 'Kraunami kontaktai…' }));
+  else if (c.error) box.append(el('p', { className: 'err', textContent: c.error }));
+  else {
+    const links = new Map([...c.projects.flatMap((p) => p.phones), ...c.phones].map((p) => { const a = phoneLink(p); return [a.href, a]; }));
+    line('Telefonas', ...(links.size ? links.values() : ['Nenurodytas']));
+    const addresses = [...new Set(c.projects.map((p) => p.address).filter(Boolean))];
+    line('Adresas', ...(addresses.length ? addresses.map((a) => el('a', { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}`, target: '_blank', rel: 'noopener noreferrer', textContent: a })) : ['Nenurodytas']));
+    line('Projektas', ...(c.projects.length ? c.projects.map((p) => el('a', { href: p.url, target: '_blank', rel: 'noopener', textContent: p.name })) : ['Prie ticketo projektas nepridėtas']));
+  }
+  box.append(el('a', { className: 'to-monday', href: t.url, target: '_blank', rel: 'noopener', textContent: 'Atidaryti ticketą monday' }));
+  return box;
 }
 function renderTimer() {
   const t = state.timer;
@@ -222,18 +321,21 @@ function tickClock() {
   document.title = `${$('clock').textContent} – ${state.timer.ticketName}`;
 }
 function renderEntries() {
-  const total = state.entries.reduce((sum, e) => sum + e.endedAt - e.startedAt, 0);
+  const { entries } = viewing ?? state;
+  $('entries-title').textContent = viewing ? `${viewing.name}: laikas` : 'Mano laikas';
+  const total = entries.reduce((sum, e) => sum + e.endedAt - e.startedAt, 0);
   $('total').textContent = total ? duration(total) : '';
-  $('entries').replaceChildren(...(state.entries.length ? state.entries.map((e) => el('li', {},
+  $('entries').replaceChildren(...(entries.length ? entries.map((e) => el('li', {},
     el('div', { className: 'main' },
       el('p', { className: 'name', textContent: e.ticketName }),
       el('p', { className: 'sub', textContent: range(e.startedAt, e.endedAt) + (e.note ? `. ${e.note}` : '') }),
       e.error ? el('p', { className: 'sub err', textContent: `Dar neperduota į monday, bus bandoma vėl. ${e.error}` })
         : e.pending ? el('p', { className: 'sub', textContent: 'Perduodama į monday…' }) : null),
-    el('span', { className: 'num', textContent: duration(e.endedAt - e.startedAt) }))) : [el('li', { textContent: 'Įrašų dar nėra. Pasirinkite ticketą ir spauskite „Pradėti“.' })]));
+    el('span', { className: 'num', textContent: duration(e.endedAt - e.startedAt) }))) : [el('li', { textContent: viewing ? 'Įrašų nėra.' : 'Įrašų dar nėra. Pasirinkite ticketą ir spauskite „Pradėti“.' })]));
 }
 for (const b of document.querySelectorAll('[data-scope]')) b.addEventListener('click', () => { setScope(b.dataset.scope); renderTickets(); });
 $('search').addEventListener('input', renderTickets);
+$('stale-show').addEventListener('click', () => { $('search').value = ''; setScope('stale'); renderTickets(); });
 $('refresh').addEventListener('click', (e) => act(e.target, 'msg', () => Promise.all([refresh(), loadTickets(true)])));
 
 function showStopEnd() {
@@ -266,7 +368,7 @@ $('stop-form').addEventListener('submit', (e) => {
     await refresh();
     renderTickets();
     // Po kelių sekundžių parodo, ar monday priėmė laiką.
-    setTimeout(() => state && refresh().catch(() => {}), 4000);
+    setTimeout(() => state && refresh().then(() => loadTickets()).catch(() => {}), 4000);
   });
 });
 
@@ -324,7 +426,7 @@ function showTip(block, b) {
   tip.replaceChildren(...[
     el('strong', { textContent: person(b.email) }),
     el('span', { textContent: `${range(b.start, b.end)} (${duration(b.end - b.start)})` }),
-    b.ticketName ? el('span', { textContent: b.ticketName }) : null,
+    ...b.tickets.map((t) => el('span', { textContent: `• ${t.name}` })),
     b.purpose ? el('span', { textContent: b.purpose }) : null,
     el('span', { className: 'mail', textContent: b.email }),
   ].filter(Boolean));
@@ -356,50 +458,76 @@ function bookingRow(b) {
     el('span', { className: `avatar${b.mine ? ' mine' : ''}`, ariaHidden: 'true', textContent: initials(b.email) }),
     el('div', { className: 'main' },
       el('p', { className: 'name', textContent: range(b.start, b.end) }),
-      el('p', { className: 'sub', textContent: [person(b.email), b.ticketName, b.purpose].filter(Boolean).join(', ') })),
+      el('p', { className: 'sub', textContent: [person(b.email), b.purpose].filter(Boolean).join(', ') }),
+      ...b.tickets.map((t) => {
+        const url = tickets.find((x) => x.id === t.id)?.url;
+        return el('p', { className: 'sub' }, '• ', url ? el('a', { href: url, target: '_blank', rel: 'noopener', textContent: t.name }) : t.name);
+      })),
     el('span', { className: 'num', textContent: duration(b.end - b.start) }), button);
 }
-function renderTicketOptions() {
-  const keep = $('b-ticket').value;
-  const sorted = [...tickets].sort((a, b) => b.mine - a.mine);
-  $('b-ticket').replaceChildren(new Option('Be ticketo', ''), ...sorted.map((t) => new Option(t.name, t.id)));
-  $('b-ticket').value = keep;
-  if ($('b-ticket').selectedIndex < 0) $('b-ticket').value = '';
+// Pasirinkti viršuje, tada savi, tada kitų.
+function renderPicker() {
+  const q = $('b-search').value.trim().toLowerCase();
+  const list = tickets.filter((t) => picked.has(t.id) || !q || `${t.name} ${t.status} ${t.people}`.toLowerCase().includes(q))
+    .sort((a, b) => picked.has(b.id) - picked.has(a.id) || b.mine - a.mine);
+  $('b-tickets').replaceChildren(...(list.length ? list.map((t) => {
+    const box = el('input', { type: 'checkbox', checked: picked.has(t.id) });
+    box.addEventListener('change', () => {
+      if (box.checked) picked.set(t.id, t.name); else picked.delete(t.id);
+      showPicked();
+    });
+    return el('label', {}, box, el('span', { textContent: t.name }));
+  }) : [el('p', { textContent: tickets.length ? 'Nieko nerasta.' : 'Ticketai dar kraunami.' })]));
+  showPicked();
 }
+function showPicked() { $('b-count').textContent = picked.size ? `(pasirinkta: ${picked.size})` : ''; }
 function resetBookingForm() {
   const next = Math.ceil(now() / (HOUR / 4)) * (HOUR / 4);
   $('b-date').min = localDate(now());
   $('b-date').max = localDate(now() + 90 * DAY);
   $('b-date').value = localDate(next);
   $('b-time').value = localTime(next);
-  if (!$('b-len').options.length) {
-    const max = state.maxBookingMs / HOUR;
-    $('b-len').append(...[0.5, ...Array.from({ length: max }, (_, i) => i + 1)].map((h) => new Option(duration(h * HOUR), h)));
-  }
-  $('b-len').value = '4';
-  $('b-ticket').value = '';
+  $('b-until').value = localTime(next + 4 * HOUR);
+  untilTouched = false;
+  picked.clear();
+  $('b-search').value = '';
+  renderPicker();
   $('b-purpose').value = '';
   showEnd();
 }
 function bookingTimes() {
   const start = new Date(`${$('b-date').value}T${$('b-time').value}`).getTime();
-  return { start, end: start + Number($('b-len').value) * HOUR };
+  // Ankstesnis ar toks pat laikas reiškia kitą dieną.
+  const end = new Date(`${$('b-date').value}T${$('b-until').value}`);
+  if (end <= start) end.setDate(end.getDate() + 1);
+  return { start, end: end.getTime() };
 }
 function showEnd() {
-  const { end } = bookingTimes();
-  $('b-end').textContent = Number.isFinite(end) ? `Grąžinti iki ${date(end)} ${time(end)}` : '';
+  const { start, end } = bookingTimes();
+  const long = end - start > state.maxBookingMs;
+  $('b-end').classList.toggle('err', long);
+  $('b-end').textContent = !Number.isFinite(end - start) ? ''
+    : long ? `Išeina ${duration(end - start)} Daugiausia galima 12 val.`
+      : `Trukmė ${duration(end - start)} Grąžinti iki ${date(end)} ${time(end)}`;
 }
+// Keičiant pradžią pabaiga pasislenka kartu, kol jos nepakeitėte patys.
+$('b-time').addEventListener('input', () => {
+  const start = new Date(`${$('b-date').value || localDate(now())}T${$('b-time').value}`).getTime();
+  if (!untilTouched && Number.isFinite(start)) $('b-until').value = localTime(start + 4 * HOUR);
+});
+$('b-until').addEventListener('input', () => { untilTouched = true; });
+$('b-search').addEventListener('input', renderPicker);
+$('b-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
 $('book').addEventListener('input', showEnd);
 $('book').addEventListener('submit', (e) => {
   e.preventDefault();
   act(e.submitter, 'msg', async () => {
     const times = bookingTimes();
     try {
-      if (!Number.isFinite(times.end)) fail('Nurodykite datą ir laiką.');
-      const ticket = tickets.find((x) => x.id === $('b-ticket').value);
+      if (!Number.isFinite(times.end - times.start)) fail('Nurodykite datą ir laiką.');
       await rpc('create_booking', {
         p_start: new Date(times.start).toISOString(), p_end: new Date(times.end).toISOString(),
-        p_purpose: $('b-purpose').value, p_ticket_id: ticket?.id ?? null, p_ticket_name: ticket?.name ?? null,
+        p_purpose: $('b-purpose').value, p_tickets: [...picked].map(([id, name]) => ({ id, name })),
       });
     } catch (err) {
       if (err.code === 'CLASH') await refresh();

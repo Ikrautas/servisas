@@ -12,7 +12,7 @@
   <link rel="icon" href="icon-512.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <aside id="install" class="install" hidden>
@@ -66,6 +66,10 @@
     <p id="msg" class="msg" role="alert"></p>
 
     <main id="tab-work">
+      <section id="admin" class="admin" hidden>
+        <label>Kieno darbą rodyti <select id="view-as"></select></label>
+        <p id="view-info"></p>
+      </section>
       <section>
         <div class="bar">
           <h1>Ticketai</h1>
@@ -77,10 +81,14 @@
           <button id="refresh">Atnaujinti</button>
         </div>
         <p id="setup" class="notice" hidden></p>
+        <div id="stale" class="remind" hidden>
+          <p id="stale-text"></p>
+          <button id="stale-show">Rodyti</button>
+        </div>
         <ul id="tickets" class="rows"></ul>
       </section>
       <section>
-        <h2>Mano laikas per 14 dienų <span id="total"></span></h2>
+        <h2><span id="entries-title">Mano laikas</span> per 14 dienų <span id="total"></span></h2>
         <ul id="entries" class="rows"></ul>
       </section>
     </main>
@@ -104,11 +112,15 @@
         <h2>Nauja rezervacija</h2>
         <form id="book">
           <label>Data <input id="b-date" type="date" required></label>
-          <label>Nuo <input id="b-time" type="time" step="900" required></label>
-          <label>Trukmė <select id="b-len"></select></label>
-          <label class="wide">Ticketas <select id="b-ticket"></select></label>
-          <label class="wide">Tikslas <input id="b-purpose" maxlength="200" placeholder="Pvz., detalių paėmimas"></label>
+          <label>Nuo <input id="b-time" type="time" step="300" required></label>
+          <label>Iki <input id="b-until" type="time" step="300" required></label>
           <p id="b-end"></p>
+          <fieldset class="wide">
+            <legend>Ticketai, kuriuos lankysite <span id="b-count"></span></legend>
+            <input id="b-search" type="search" placeholder="Ieškoti ticketo" aria-label="Ieškoti ticketo rezervacijai">
+            <div id="b-tickets" class="pick"></div>
+          </fieldset>
+          <label class="wide">Tikslas <input id="b-purpose" maxlength="200" placeholder="Pvz., detalių paėmimas"></label>
           <button class="primary">Rezervuoti</button>
         </form>
       </section>
@@ -128,7 +140,7 @@
       <label id="stop-end-row" hidden>Laikmatis veikia ilgiau nei 12 valandų. Kada iš tikrųjų baigėte?
         <input id="stop-end" type="datetime-local">
       </label>
-      <label>Kas padaryta (matysite tik jūs, šioje programoje)
+      <label>Kas padaryta (įrašysime į ticketą kaip komentarą)
         <textarea id="stop-note" rows="4" maxlength="1000"></textarea>
       </label>
       <p id="stop-msg" class="msg" role="alert"></p>
@@ -140,6 +152,6 @@
   </dialog>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
   <script src="config.js"></script>
-  <script type="module" src="app.js?v=2"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>
