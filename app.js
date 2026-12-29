@@ -40,6 +40,7 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const OFFLINE = 'Nėra ryšio. Patikrinkite internetą ir bandykite dar kartą.';
 
 function fail(message, code) {
+  if (code === 'PASSWORD') recheck();
   if (code === 'AUTH') {
     db.auth.signOut({ scope: 'local' });
     showLogin();
@@ -102,7 +103,45 @@ function showLogin() {
   $('login').hidden = false;
   $('email-form').hidden = false;
   $('code-form').hidden = true;
+  $('pass-form').hidden = true;
 }
+// Kodas įvestas – toliau slaptažodis. Praėjus 30 dienų pradedama nuo kodo.
+async function passwordStep() {
+  const s = await rpc('login_state');
+  if (s.verified) return open();
+  if (!s.fresh) {
+    await db.auth.signOut({ scope: 'local' });
+    showLogin();
+    return say('login-msg', 'Prisijungimas galioja 30 dienų. Prisijunkite iš naujo.');
+  }
+  showLogin();
+  $('email-form').hidden = true;
+  $('pass-form').hidden = false;
+  $('pass-info').textContent = s.hasPassword ? 'Įveskite savo slaptažodį. Jei pamiršote, kreipkitės į Mykolą.' : 'Susikurkite slaptažodį, bent 8 simbolių. Jo reikės kiekvieną kartą prisijungiant.';
+  $('pass-user').value = s.email;
+  $('pass').value = $('pass2').value = '';
+  $('pass').autocomplete = s.hasPassword ? 'current-password' : 'new-password';
+  $('pass2-row').hidden = s.hasPassword;
+  $('pass-go').textContent = s.hasPassword ? 'Prisijungti' : 'Sukurti ir prisijungti';
+  $('pass').focus();
+}
+// Serveris atmetė prisijungimą darbo metu: ekranas užrakinamas.
+let checking = null;
+function recheck() {
+  state = null;
+  checking ??= passwordStep().catch((e) => { showLogin(); say('login-msg', e.message); }).finally(() => (checking = null));
+}
+$('pass-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  act(e.submitter, 'login-msg', async () => {
+    if (!$('pass2-row').hidden && $('pass').value !== $('pass2').value) fail('Slaptažodžiai nesutampa.');
+    const r = await rpc('login_password', { p_password: $('pass').value });
+    if (r.error) fail(r.error);
+    $('pass').value = $('pass2').value = '';
+    await open();
+  });
+});
+$('pass-back').addEventListener('click', async () => { await db.auth.signOut({ scope: 'local' }); say('login-msg'); showLogin(); });
 $('email-form').addEventListener('submit', (e) => {
   e.preventDefault();
   act(e.submitter, 'login-msg', async () => {
@@ -120,12 +159,12 @@ $('code-form').addEventListener('submit', (e) => {
   act(e.submitter, 'login-msg', async () => {
     const { error } = await db.auth.verifyOtp({ email: loginEmail(), token: $('code').value.replace(/\s/g, ''), type: 'email' });
     if (error) fail('Kodas neteisingas arba nebegalioja.');
-    await open();
+    await passwordStep();
   });
 });
 $('code-back').addEventListener('click', () => { say('login-msg'); showLogin(); });
 $('logout').addEventListener('click', (e) => act(e.target, 'msg', async () => {
-  await db.auth.signOut();
+  await db.auth.signOut({ scope: 'local' });
   state = null;
   tickets = [];
   viewing = null;
@@ -207,6 +246,7 @@ function renderAdmin() {
   $('view-info').textContent = !viewing ? ''
     : viewing.timer ? `Dabar dirba: ${viewing.timer.ticketName}, nuo ${time(viewing.timer.startedAt)}. Tik peržiūra.` : 'Dabar laikas neskaičiuojamas. Tik peržiūra.';
   $('admin').classList.toggle('on', !!viewing);
+  $('reset-pass').hidden = !viewing;
   document.querySelector('[data-scope=mine]').textContent = viewing?.name ?? 'Mano';
 }
 $('view-as').addEventListener('change', (e) => act(e.target, 'msg', async () => {
@@ -221,6 +261,14 @@ $('view-as').addEventListener('change', (e) => act(e.target, 'msg', async () => 
     renderEntries();
   }
 }));
+
+$('reset-pass').addEventListener('click', (e) => {
+  if (!confirm(`${viewing.name} bus atjungtas visuose įrenginiuose ir kitą kartą turės susikurti naują slaptažodį. Tęsti?`)) return;
+  act(e.target, 'msg', async () => {
+    await rpc('admin_reset_password', { p_email: viewing.email });
+    say('msg', `Atjungta: ${viewing.name}`, true);
+  });
+});
 
 /* Darbo laikas */
 function setScope(value) {
@@ -559,5 +607,5 @@ setInterval(background, 60_000);
 document.addEventListener('visibilitychange', background);
 
 const { data: { session } } = await db.auth.getSession();
-if (session) open().catch((e) => { showLogin(); say('login-msg', e.message); });
+if (session) passwordStep().catch((e) => { showLogin(); say('login-msg', e.message); });
 else showLogin();

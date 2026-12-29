@@ -48,6 +48,8 @@ input, select, textarea { width: 100%; border: 1px solid #8595ab; background: va
 .login .card { width: 100%; max-width: 420px; border: 0; border-radius: 30px; padding: 36px 32px; display: grid; gap: 14px; }
 .login .ring { width: 64px; height: 64px; }
 .login form { display: grid; gap: 12px; margin-top: 8px; }
+#pass2-row { display: grid; gap: 12px; }
+input[readonly] { background: var(--bg); color: var(--soft); }
 #code { font-size: 1.5rem; letter-spacing: .3em; }
 
 #app { max-width: 1160px; margin: 0 auto; padding: 14px 20px 60px; }

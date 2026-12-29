@@ -4,15 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#001f49">
   <title>Įkrautas servisas</title>
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; connect-src 'self' https://*.supabase.co; img-src 'self'; font-src https://cdn.jsdelivr.net; manifest-src 'self'; form-action 'self'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js; style-src 'self'; connect-src 'self' https://tjghdihkjsdebjdvuqor.supabase.co; img-src 'self'; font-src https://cdn.jsdelivr.net/npm/@fontsource-variable/; manifest-src 'self'; form-action 'self'; base-uri 'none'">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Įkrautas servisas">
   <link rel="icon" href="icon-512.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <aside id="install" class="install" hidden>
@@ -39,6 +40,19 @@
       <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required>
       <button class="primary">Prisijungti</button>
       <button type="button" id="code-back" class="link">Keisti el. paštą</button>
+    </form>
+    <form id="pass-form" hidden>
+      <p id="pass-info"></p>
+      <label for="pass-user">Paskyra</label>
+      <input id="pass-user" type="email" autocomplete="username" readonly>
+      <label for="pass">Slaptažodis</label>
+      <input id="pass" type="password" required>
+      <div id="pass2-row">
+        <label for="pass2">Pakartokite slaptažodį</label>
+        <input id="pass2" type="password" autocomplete="new-password">
+      </div>
+      <button class="primary" id="pass-go"></button>
+      <button type="button" id="pass-back" class="link">Jungtis kitu paštu</button>
     </form>
     <p id="login-msg" class="msg" role="alert"></p>
     </div>
@@ -69,6 +83,7 @@
       <section id="admin" class="admin" hidden>
         <label>Kieno darbą rodyti <select id="view-as"></select></label>
         <p id="view-info"></p>
+        <button id="reset-pass" hidden>Atjungti ir panaikinti slaptažodį</button>
       </section>
       <section>
         <div class="bar">
@@ -150,8 +165,8 @@
       </div>
     </form>
   </dialog>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" integrity="sha384-0w2KAL2YHP6wKOkUDzkCDGgVvfmHnj02DHeQ6XcHOgTfFsGyonKOpShMH1x6nk9o" crossorigin="anonymous"></script>
   <script src="config.js"></script>
-  <script type="module" src="app.js?v=4"></script>
+  <script type="module" src="app.js?v=5"></script>
 </body>
 </html>
