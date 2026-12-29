@@ -29,6 +29,8 @@ input, select, textarea { width: 100%; border: 1px solid #8595ab; background: va
 .msg:empty { display: none; }
 #msg { background: var(--bad-pale); border-radius: 15px; padding: 12px 18px; margin-top: 16px; }
 #msg.ok { background: var(--turq-pale); color: var(--ink); }
+#offline { margin: 16px 0 0; }
+#entries button { margin-top: 8px; min-height: 40px; }
 .notice { background: var(--turq-pale); padding: 12px 18px; border-radius: 15px; margin-bottom: 12px; }
 .remind { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; background: var(--bad-pale); border-radius: 15px; padding: 12px 18px; margin-bottom: 12px; }
 .remind p { flex: 1 1 200px; font-weight: 500; }

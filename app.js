@@ -47,17 +47,27 @@ function fail(message, code) {
   }
   throw Object.assign(new Error(message || 'Įvyko klaida. Pabandykite dar kartą.'), { code });
 }
+// Neprisijungta, o ne tiesiog nėra ryšio: be interneto prisijungimas neprarandamas.
+async function getSession() {
+  if (!navigator.onLine) fail(OFFLINE, 'OFFLINE');
+  const { data: { session }, error } = await db.auth.getSession();
+  if (!session && error) fail(OFFLINE, 'OFFLINE');
+  return session;
+}
 // Duomenų bazės funkcija. Lietuviški pranešimai ateina iš jos su kodu P0001.
 async function rpc(name, args) {
-  const { data, error } = await db.rpc(name, args);
+  if (!navigator.onLine) fail(OFFLINE, 'OFFLINE');
+  const { data, error, status } = await db.rpc(name, args).abortSignal(AbortSignal.timeout(20_000));
   if (!error) return data;
   if (error.code === 'P0001') fail(error.message, error.hint);
   if (error.code === 'PGRST301' || error.code === 'PGRST303') fail('Prisijunkite iš naujo.', 'AUTH');
-  fail(error.code ? '' : OFFLINE);
+  if (status === 0) fail(OFFLINE, 'OFFLINE');
+  if (error.code === '42501' && !(await getSession())) fail('Prisijunkite iš naujo.', 'AUTH');
+  fail();
 }
 // Supabase funkcija, kuri bendrauja su monday.
 async function monday(body) {
-  const { data: { session } } = await db.auth.getSession();
+  const session = await getSession();
   if (!session) fail('Prisijunkite iš naujo.', 'AUTH');
   let res;
   try {
@@ -65,12 +75,13 @@ async function monday(body) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
     });
   } catch {
-    fail(OFFLINE);
+    fail(OFFLINE, 'OFFLINE');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) fail(data.error, data.code ?? (res.status === 401 ? 'AUTH' : undefined));
+  if (!res.ok) fail(data.error, data.code ?? (res.status === 401 ? 'AUTH' : res.status >= 500 || res.status === 429 ? 'RETRY' : undefined));
   return data;
 }
 
@@ -92,6 +103,117 @@ async function act(button, msgId, fn) {
   }
 }
 
+/* Darbas be interneto */
+// Paskutinis matytas vaizdas. Kontaktai nesaugomi, o atsijungus viskas ištrinama.
+const cache = {
+  save() { try { if (state) localStorage.setItem('offline-data', JSON.stringify({ at: Date.now(), state, tickets, clockOffset })); } catch {} },
+  load() {
+    try {
+      const c = JSON.parse(localStorage.getItem('offline-data'));
+      return c && Date.now() - c.at < 7 * DAY ? c : null;
+    } catch { return null; }
+  },
+  clear() { try { localStorage.removeItem('offline-data'); } catch {} },
+};
+// Dar neišsiųsti darbai: { id, ticketId, ticketName, startedAt, endedAt, note, error }. Lieka telefone, kol serveris patvirtina.
+const works = {
+  memory: {}, // jei naršyklė neleidžia nieko saugoti
+  key: (email) => `works:${email}`,
+  all(email = state?.email) {
+    if (!email) return [];
+    try { return JSON.parse(localStorage.getItem(this.key(email))) ?? []; } catch { return this.memory[email] ?? []; }
+  },
+  write(email, list) {
+    this.memory[email] = list;
+    try { localStorage.setItem(this.key(email), JSON.stringify(list)); } catch {}
+  },
+  put(email, work) {
+    const list = this.all(email);
+    const i = list.findIndex((w) => w.id === work.id);
+    if (i < 0) list.push(work); else list[i] = work;
+    this.write(email, list);
+  },
+  remove(email, id) { this.write(email, this.all(email).filter((w) => w.id !== id)); },
+};
+// Vykstantis darbas: telefone esantis įrašas svarbesnis už serverio.
+function currentTimer() {
+  const local = works.all();
+  const open = local.find((w) => !w.endedAt);
+  if (open) return open;
+  return state?.timer && !local.some((w) => w.id === state.timer.id) ? state.timer : null;
+}
+function myEntries() {
+  const local = works.all();
+  return [...local.filter((w) => w.endedAt).reverse().map((w) => ({ ...w, unsent: true })), ...state.entries.filter((e) => !local.some((w) => w.id === e.id))];
+}
+let offline = false;
+function setOffline(value) {
+  offline = value;
+  const waitingCount = works.all().length;
+  $('offline').hidden = !offline;
+  $('offline').textContent = 'Nėra interneto. Darbą pradėti ir baigti galite: laikas įrašomas telefone ir bus išsiųstas atsiradus ryšiui, kai programa atidaryta.'
+    + (waitingCount ? ` Laukia išsiuntimo: ${waitingCount}.` : '');
+}
+function renderWork() {
+  if (!state) return;
+  setOffline(offline);
+  renderTimer();
+  renderEntries();
+  renderTickets();
+}
+// Išsiunčia telefone laukiančius darbus. Kartoti saugu: serveris įrašą atpažįsta iš id.
+let syncing = null;
+const sync = () => (syncing ??= sendWorks().finally(() => (syncing = null)));
+async function sendWorks() {
+  const email = state?.email;
+  const tried = new Set();
+  const version = (w) => `${w.id}:${w.endedAt ?? ''}`;
+  while (state?.email === email) {
+    const w = works.all(email).find((x) => !tried.has(version(x)));
+    if (!w) return;
+    tried.add(version(w));
+    let error = null;
+    try {
+      const { id, ticketId, startedAt, endedAt, note } = w;
+      await monday({ action: 'save', id, ticketId, startedAt, endedAt, note });
+    } catch (e) {
+      if (['OFFLINE', 'AUTH', 'PASSWORD'].includes(e.code)) throw e;
+      error = e;
+    }
+    // Kol buvo siunčiama pradžia, darbas galėjo būti jau baigtas – tada siunčiama dar kartą.
+    const latest = works.all(email).find((x) => x.id === w.id);
+    if (!latest || version(latest) !== version(w)) continue;
+    if (!error) {
+      works.remove(email, w.id);
+      if (state?.email !== email) return;
+      if (w.endedAt) {
+        if (state.timer?.id === w.id) state.timer = null;
+        if (!state.entries.some((e) => e.id === w.id)) state.entries.unshift({ ...w, error: null, pending: true });
+      } else state.timer = { ...w };
+      cache.save();
+    } else if (!w.endedAt && error.code !== 'RETRY' && now() - w.startedAt < 60_000) {
+      // Ką tik paspausta „Pradėti“, o serveris neleidžia: laikas neprasideda.
+      works.remove(email, w.id);
+      say('msg', error.message);
+    } else works.put(email, { ...latest, error: error.message });
+  }
+}
+// Išsiunčia, atnaujina vaizdą ir pažymi, ar yra ryšys.
+async function update() {
+  const was = offline;
+  try {
+    await sync();
+    await refresh();
+    if (was) loadTickets();
+  } catch (e) {
+    if (e.code === 'OFFLINE') setOffline(true);
+    throw e;
+  } finally {
+    renderWork();
+  }
+}
+const updateQuietly = () => update().catch(() => {});
+
 /* Prisijungimas */
 function loginEmail() {
   const email = $('email').value.trim().toLowerCase();
@@ -99,6 +221,10 @@ function loginEmail() {
   return email;
 }
 function showLogin() {
+  state = null;
+  tickets = [];
+  cache.clear();
+  document.title = 'Įkrautas servisas';
   $('app').hidden = true;
   $('login').hidden = false;
   $('email-form').hidden = false;
@@ -184,7 +310,9 @@ $('code-form').addEventListener('submit', (e) => {
 });
 $('code-back').addEventListener('click', () => { waiting.clear(); say('login-msg'); showLogin(); });
 $('logout').addEventListener('click', (e) => act(e.target, 'msg', async () => {
-  await db.auth.signOut({ scope: 'local' });
+  const unsent = works.all().length;
+  if (unsent && !confirm(`Telefone dar yra neišsiųsto darbo laiko (${unsent}). Jis liks šiame telefone ir bus išsiųstas, kai vėl prisijungsite. Atsijungti?`)) return;
+  if (!navigator.onLine || (await db.auth.signOut({ scope: 'local' })).error) fail('Nėra ryšio. Atsijungti galėsite atsiradus internetui.');
   state = null;
   tickets = [];
   viewing = null;
@@ -217,6 +345,8 @@ $('install-close').addEventListener('click', () => hint.hide());
 async function refresh() {
   state = await rpc('app_state');
   clockOffset = state.now - Date.now();
+  setOffline(false);
+  cache.save();
   if (viewing) Object.assign(viewing, await rpc('admin_view', { p_email: viewing.email }));
   renderAdmin();
   renderTimer();
@@ -229,6 +359,8 @@ async function loadTickets(fresh) {
     const data = await monday({ action: 'tickets', fresh: !!fresh });
     tickets = data.tickets;
     colleagues = data.colleagues ?? [];
+    if (!state) return;
+    cache.save();
     if (fresh) contacts.clear();
     renderAdmin();
     $('setup').hidden = !data.missing.length;
@@ -238,17 +370,34 @@ async function loadTickets(fresh) {
     renderPicker();
   } catch (e) {
     if (!tickets.length) $('tickets').replaceChildren(el('li', { className: 'err', textContent: e.message }));
-    else say('msg', e.message);
+    else if (e.code !== 'OFFLINE') say('msg', e.message);
   }
 }
 async function open() {
   await refresh();
+  showApp();
+  loadTickets();
+  if (works.all().length) updateQuietly();
+}
+// Be ryšio rodomas paskutinis matytas vaizdas.
+function openSaved() {
+  const saved = cache.load();
+  if (!saved) return false;
+  ({ state, tickets, clockOffset } = saved);
+  if (!tickets.some((t) => t.mine)) setScope('all');
+  renderAdmin();
+  renderCaddy();
+  renderWork();
+  showApp();
+  return true;
+}
+function showApp() {
+  const first = $('app').hidden;
   $('login').hidden = true;
   $('app').hidden = false;
   $('me').textContent = person(state.email);
   $('me').title = state.email;
-  resetBookingForm();
-  loadTickets();
+  if (first) resetBookingForm();
 }
 
 /* Kolegų peržiūra. Teisę tikrina duomenų bazė ir funkcija, čia tik rodymas. */
@@ -310,19 +459,20 @@ function staleTickets() {
   return tickets.filter((t) => t.stale && (all || isMine(t))).sort((a, b) => a.lastUpdateAt - b.lastUpdateAt);
 }
 function ticketRow(t) {
-  const active = state.timer?.ticketId === t.id;
-  const button = el('button', { className: 'play', disabled: !!state.timer, title: state.timer ? 'Pirma baikite pradėtą darbą' : '' },
+  const running = currentTimer();
+  const active = running?.ticketId === t.id;
+  const button = el('button', { className: 'play', disabled: !!running, title: running ? 'Pirma baikite pradėtą darbą' : '' },
     active ? 'Vyksta' : el('span', { className: 'i-play', ariaHidden: 'true' }), active ? null : 'Pradėti');
   button.setAttribute('aria-label', `${active ? 'Vyksta' : 'Pradėti'}: ${t.name}`);
-  button.addEventListener('click', () => act(button, 'msg', async () => {
-    try {
-      await monday({ action: 'start', ticketId: t.id });
-    } finally {
-      await refresh();
-      renderTickets();
-    }
+  button.addEventListener('click', () => {
+    if (currentTimer()) return;
+    say('msg');
+    works.put(state.email, { id: crypto.randomUUID(), ticketId: t.id, ticketName: t.name, startedAt: now() });
+    navigator.storage?.persist?.().catch(() => {});
+    renderWork();
     window.scrollTo({ top: 0 });
-  }));
+    updateQuietly();
+  });
   const opened = openTicket === t.id;
   const card = el('button', { type: 'button', className: 'main card-open' },
       el('span', { className: 'name', textContent: t.name }),
@@ -375,21 +525,22 @@ function contactCard(t) {
   return box;
 }
 function renderTimer() {
-  const t = state.timer;
+  const t = currentTimer();
   $('running').hidden = !t;
   if (!t) return void (document.title = 'Įkrautas servisas');
   $('running-name').textContent = t.ticketName;
-  $('running-since').textContent = `Pradėta ${date(t.startedAt)} ${time(t.startedAt)}`;
+  $('running-since').textContent = `Pradėta ${date(t.startedAt)} ${time(t.startedAt)}${t.error ? `. Dar neišsiųsta: ${t.error}` : ''}`;
   tickClock();
 }
 function tickClock() {
-  if (!state?.timer) return;
-  const s = Math.max(0, Math.floor((now() - state.timer.startedAt) / 1000));
+  const t = currentTimer();
+  if (!t) return;
+  const s = Math.max(0, Math.floor((now() - t.startedAt) / 1000));
   $('clock').textContent = `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
-  document.title = `${$('clock').textContent} – ${state.timer.ticketName}`;
+  document.title = `${$('clock').textContent} – ${t.ticketName}`;
 }
 function renderEntries() {
-  const { entries } = viewing ?? state;
+  const entries = viewing ? viewing.entries : myEntries();
   $('entries-title').textContent = viewing ? `${viewing.name}: laikas` : 'Mano laikas';
   const total = entries.reduce((sum, e) => sum + e.endedAt - e.startedAt, 0);
   $('total').textContent = total ? duration(total) : '';
@@ -397,44 +548,60 @@ function renderEntries() {
     el('div', { className: 'main' },
       el('p', { className: 'name', textContent: e.ticketName }),
       el('p', { className: 'sub', textContent: range(e.startedAt, e.endedAt) + (e.note ? `. ${e.note}` : '') }),
-      e.error ? el('p', { className: 'sub err', textContent: `Dar neperduota į monday, bus bandoma vėl. ${e.error}` })
+      e.unsent ? unsentInfo(e)
+        : e.error ? el('p', { className: 'sub err', textContent: `Dar neperduota į monday, bus bandoma vėl. ${e.error}` })
         : e.pending ? el('p', { className: 'sub', textContent: 'Perduodama į monday…' }) : null),
     el('span', { className: 'num', textContent: duration(e.endedAt - e.startedAt) }))) : [el('li', { textContent: viewing ? 'Įrašų nėra.' : 'Įrašų dar nėra. Pasirinkite ticketą ir spauskite „Pradėti“.' })]));
+}
+function unsentInfo(w) {
+  if (!w.error) return el('p', { className: 'sub', textContent: offline ? 'Įrašyta telefone, bus išsiųsta atsiradus ryšiui.' : 'Siunčiama…' });
+  const drop = el('button', { type: 'button', textContent: 'Ištrinti iš telefono' });
+  drop.addEventListener('click', () => {
+    if (!confirm(`Šis laikas (${w.ticketName}, ${duration(w.endedAt - w.startedAt)}) nebus įrašytas. Ištrinti?`)) return;
+    works.remove(state.email, w.id);
+    renderWork();
+  });
+  return el('div', {}, el('p', { className: 'sub err', textContent: `Laikas liko telefone, bus bandoma vėl. ${w.error}` }), drop);
 }
 for (const b of document.querySelectorAll('[data-scope]')) b.addEventListener('click', () => { setScope(b.dataset.scope); renderTickets(); });
 $('search').addEventListener('input', renderTickets);
 $('stale-show').addEventListener('click', () => { $('search').value = ''; setScope('stale'); renderTickets(); });
-$('refresh').addEventListener('click', (e) => act(e.target, 'msg', () => Promise.all([refresh(), loadTickets(true)])));
+$('refresh').addEventListener('click', (e) => act(e.target, 'msg', () => Promise.all([update(), loadTickets(true)])));
 
 function showStopEnd() {
   $('stop-end-row').hidden = false;
   $('stop-end').required = true;
 }
 $('stop').addEventListener('click', () => {
-  $('stop-name').textContent = state.timer.ticketName;
+  const t = currentTimer();
+  if (!t) return;
+  $('stop-name').textContent = t.ticketName;
   $('stop-note').value = '';
   $('stop-end').value = '';
   $('stop-end-row').hidden = true;
   $('stop-end').required = false;
   say('stop-msg');
-  if (now() - state.timer.startedAt > state.longTimerMs) showStopEnd();
+  if (now() - t.startedAt > state.longTimerMs) showStopEnd();
   $('stop-dialog').showModal();
 });
 $('stop-cancel').addEventListener('click', () => $('stop-dialog').close());
 $('stop-form').addEventListener('submit', (e) => {
   e.preventDefault();
   act(e.submitter, 'stop-msg', async () => {
-    let r;
-    try {
-      r = await monday({ action: 'stop', note: $('stop-note').value, endedAt: $('stop-end').value ? new Date($('stop-end').value).getTime() : undefined });
-    } catch (err) {
-      if (err.code === 'NEEDS_END') showStopEnd();
-      throw err;
+    const t = currentTimer();
+    if (!t) fail('Šis darbas jau baigtas kitame įrenginyje.');
+    const endedAt = $('stop-end').value ? new Date($('stop-end').value).getTime() : now();
+    if (endedAt <= t.startedAt || endedAt > now()) fail('Pabaiga turi būti po darbo pradžios ir ne ateityje.');
+    if (!$('stop-end').value && endedAt - t.startedAt > state.longTimerMs) {
+      showStopEnd();
+      fail('Nurodykite, kada iš tikrųjų baigėte.');
     }
+    works.put(state.email, { id: t.id, ticketId: t.ticketId, ticketName: t.ticketName, startedAt: t.startedAt, endedAt, note: $('stop-note').value.trim() });
     $('stop-dialog').close();
-    say('msg', `Įrašyta: ${r.ticketName}, ${duration(r.ms)}`, true);
-    await refresh();
-    renderTickets();
+    say('msg', `Įrašyta: ${t.ticketName}, ${duration(endedAt - t.startedAt)}`, true);
+    renderWork();
+    await update().catch(() => {});
+    if (offline) return;
     // Po kelių sekundžių parodo, ar monday priėmė laiką.
     setTimeout(() => state && refresh().then(() => loadTickets()).catch(() => {}), 4000);
   });
@@ -622,11 +789,23 @@ for (const b of document.querySelectorAll('[data-tab]')) {
 }
 
 setInterval(tickClock, 1000);
-const background = () => state && !document.hidden && refresh().then(renderTickets).catch(() => {});
+const background = () => state && !document.hidden && updateQuietly();
 setInterval(background, 60_000);
 document.addEventListener('visibilitychange', background);
+addEventListener('online', background);
+addEventListener('offline', () => state && setOffline(true));
+addEventListener('storage', (e) => e.key?.startsWith('works:') && renderWork());
+navigator.serviceWorker?.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 
-const { data: { session } } = await db.auth.getSession();
-if (session) passwordStep().catch((e) => { showLogin(); say('login-msg', e.message); });
-else if (waiting.get()) showCode(waiting.get());
-else showLogin();
+openSaved();
+try {
+  if (await getSession()) await passwordStep();
+  else if (waiting.get()) showCode(waiting.get());
+  else showLogin();
+} catch (e) {
+  if (e.code === 'OFFLINE' && state) setOffline(true);
+  else {
+    showLogin();
+    say('login-msg', e.message);
+  }
+}
