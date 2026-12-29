@@ -3,18 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#001f49">
   <title>Įkrautas servisas</title>
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; connect-src 'self' https://*.supabase.co; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; connect-src 'self' https://*.supabase.co; img-src 'self'; font-src https://cdn.jsdelivr.net; manifest-src 'self'; form-action 'self'; base-uri 'none'">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Įkrautas servisas">
   <link rel="icon" href="icon-512.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
+  <aside id="install" class="install" hidden>
+    <img src="apple-touch-icon.png" alt="" width="44" height="44">
+    <div>
+      <strong>Įsidėkite programą į telefoną</strong>
+      <p id="install-text">Spauskite „Bendrinti“ (kvadratas su rodykle aukštyn) ir pasirinkite „Add to Home Screen“. Jei mygtuko nematote, pirma spauskite „•••“.</p>
+      <button id="install-go" class="primary" hidden>Įdiegti</button>
+    </div>
+    <button id="install-close" class="link">Slėpti</button>
+  </aside>
   <main id="login" class="login" hidden>
+    <div class="card">
+    <span class="ring" aria-hidden="true"></span>
     <h1>Įkrautas servisas</h1>
     <p>Caddy rezervacija ir vizitų laikas.</p>
     <form id="email-form">
@@ -29,11 +41,12 @@
       <button type="button" id="code-back" class="link">Keisti el. paštą</button>
     </form>
     <p id="login-msg" class="msg" role="alert"></p>
+    </div>
   </main>
 
   <div id="app" hidden>
     <header>
-      <strong>Įkrautas servisas</strong>
+      <strong class="brand"><span class="ring" aria-hidden="true"></span>Įkrautas servisas</strong>
       <nav>
         <button data-tab="work" aria-pressed="true">Darbo laikas</button>
         <button data-tab="caddy" aria-pressed="false">Caddy</button>
@@ -73,10 +86,13 @@
     </main>
 
     <main id="tab-caddy" hidden>
-      <section>
+      <section id="car" class="car">
+        <h1 id="car-now"></h1>
+        <p id="car-next"></p>
+      </section>
+      <section class="card area-week">
         <div class="bar">
-          <h1>Caddy užimtumas</h1>
-          <p id="car-now"></p>
+          <h2>Užimtumas</h2>
           <div class="seg">
             <button id="prev" aria-label="Ankstesnės 7 dienos">←</button>
             <button id="next" aria-label="Kitos 7 dienos">→</button>
@@ -84,7 +100,7 @@
         </div>
         <div id="week" class="week"></div>
       </section>
-      <section>
+      <section class="card area-book">
         <h2>Nauja rezervacija</h2>
         <form id="book">
           <label>Data <input id="b-date" type="date" required></label>
@@ -96,12 +112,14 @@
           <button class="primary">Rezervuoti</button>
         </form>
       </section>
-      <section>
+      <section class="area-list">
         <h2>Rezervacijos</h2>
         <ul id="bookings" class="rows"></ul>
       </section>
     </main>
   </div>
+
+  <div id="tip" class="tip" role="tooltip" hidden></div>
 
   <dialog id="stop-dialog">
     <form method="dialog" id="stop-form">
@@ -122,6 +140,6 @@
   </dialog>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
   <script src="config.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>

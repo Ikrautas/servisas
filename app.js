@@ -17,6 +17,9 @@ function duration(ms) {
   const min = Math.round(ms / 60_000);
   return min < 60 ? `${min} min.` : `${Math.floor(min / 60)} val. ${pad(min % 60)} min.`;
 }
+// jonas.petraitis@ikrautas.lt -> Jonas Petraitis
+const person = (email) => email.split('@')[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') || email;
+const initials = (email) => person(email).split(' ').map((w) => w[0]).slice(0, 2).join('');
 const localDate = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const localTime = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
@@ -122,6 +125,24 @@ $('logout').addEventListener('click', (e) => act(e.target, 'msg', async () => {
   showLogin();
 }));
 
+/* Įdėjimas į telefono ekraną */
+const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const hint = {
+  get hidden() { try { return localStorage.getItem('install-hidden') === '1'; } catch { return false; } },
+  hide() { $('install').hidden = true; try { localStorage.setItem('install-hidden', '1'); } catch {} },
+};
+if (!installed && !hint.hidden && /iPhone|iPad|iPod/.test(navigator.userAgent)) $('install').hidden = false;
+// Android naršyklės leidžia įdiegti vienu mygtuku.
+addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  if (hint.hidden || !matchMedia('(pointer: coarse)').matches) return;
+  $('install-text').textContent = 'Atsidarys vienu paspaudimu, kaip įprasta programa.';
+  $('install-go').hidden = false;
+  $('install-go').onclick = () => { e.prompt(); $('install').hidden = true; };
+  $('install').hidden = false;
+});
+$('install-close').addEventListener('click', () => hint.hide());
+
 /* Duomenys */
 async function refresh() {
   state = await rpc('app_state');
@@ -149,7 +170,8 @@ async function open() {
   await refresh();
   $('login').hidden = true;
   $('app').hidden = false;
-  $('me').textContent = state.email;
+  $('me').textContent = person(state.email);
+  $('me').title = state.email;
   resetBookingForm();
   loadTickets();
 }
@@ -181,7 +203,7 @@ function ticketRow(t) {
   return el('li', {},
     el('div', { className: 'main' },
       el('p', { className: 'name' }, el('a', { href: t.url, target: '_blank', rel: 'noopener', textContent: t.name })),
-      el('p', { className: 'sub', textContent: [t.status, t.people].filter(Boolean).join(', ') })),
+      el('p', { className: 'sub' }, t.status ? el('span', { className: 'chip', textContent: t.status }) : null, t.people || null)),
     el('span', { className: 'num', textContent: t.visitSeconds ? duration(t.visitSeconds * 1000) : '', title: 'Vizito laikas monday' }),
     button);
 }
@@ -252,7 +274,13 @@ $('stop-form').addEventListener('submit', (e) => {
 function renderCaddy() {
   const t = now();
   const current = state.bookings.find((b) => b.start <= t && b.end > t);
-  $('car-now').textContent = current ? `Dabar užimtas iki ${time(current.end)} (${current.email})` : 'Dabar laisvas';
+  const next = state.bookings.filter((b) => b.start > t).sort((a, b) => a.start - b.start)[0];
+  const until = (x) => `${date(x) === date(t) ? '' : `${date(x)} `}${time(x)}`;
+  $('car').classList.toggle('busy', !!current);
+  $('car-now').textContent = current ? 'Caddy dabar užimtas' : 'Caddy dabar laisvas';
+  $('car-next').textContent = current ? `${person(current.email)}, iki ${until(current.end)}`
+    : next ? `Kita rezervacija: ${until(next.start)}, ${person(next.email)}` : 'Artimiausių rezervacijų nėra.';
+  hideTip();
 
   const first = new Date(t);
   first.setHours(0, 0, 0, 0);
@@ -265,7 +293,14 @@ function renderCaddy() {
     const pct = (x) => `${((x - a) / (b - a)) * 100}%`;
     const track = el('div', { className: 'track' });
     for (const bk of state.bookings.filter((x) => x.start < b && x.end > a)) {
-      const block = el('div', { className: `block${bk.mine ? ' mine' : ''}`, title: `${range(bk.start, bk.end)}, ${bk.email}` });
+      const block = el('button', { type: 'button', className: `block${bk.mine ? ' mine' : ''}` }, el('span', { textContent: person(bk.email) }));
+      block.setAttribute('aria-label', `Rezervavo ${person(bk.email)}, ${range(bk.start, bk.end)}`);
+      // Pele – užvedus, klaviatūra – pažymėjus, telefone – palietus.
+      block.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') showTip(block, bk); });
+      block.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hideTip(); });
+      block.addEventListener('focus', () => showTip(block, bk));
+      block.addEventListener('blur', hideTip);
+      block.addEventListener('click', () => showTip(block, bk));
       block.style.left = pct(Math.max(bk.start, a));
       block.style.right = `${100 - parseFloat(pct(Math.min(bk.end, b)))}%`;
       track.append(block);
@@ -284,6 +319,29 @@ function renderCaddy() {
   const upcoming = state.bookings.filter((b) => b.end > t);
   $('bookings').replaceChildren(...(upcoming.length ? upcoming.map(bookingRow) : [el('li', { textContent: 'Būsimų rezervacijų nėra.' })]));
 }
+function showTip(block, b) {
+  const tip = $('tip');
+  tip.replaceChildren(...[
+    el('strong', { textContent: person(b.email) }),
+    el('span', { textContent: `${range(b.start, b.end)} (${duration(b.end - b.start)})` }),
+    b.ticketName ? el('span', { textContent: b.ticketName }) : null,
+    b.purpose ? el('span', { textContent: b.purpose }) : null,
+    el('span', { className: 'mail', textContent: b.email }),
+  ].filter(Boolean));
+  tip.hidden = false;
+  const r = block.getBoundingClientRect();
+  const left = r.left + r.width / 2 - tip.offsetWidth / 2;
+  tip.style.left = `${Math.max(8, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 8))}px`;
+  const above = r.top - tip.offsetHeight - 8;
+  tip.style.top = `${above >= 8 ? above : r.bottom + 8}px`;
+}
+function hideTip() { $('tip').hidden = true; }
+addEventListener('scroll', hideTip, { passive: true });
+addEventListener('resize', hideTip);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); });
+// iPhone palietus tuščią vietą nenuima žymėjimo nuo mygtuko, todėl slepiama čia.
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.block')) hideTip(); });
+
 function bookingRow(b) {
   const started = b.start <= now();
   let button = null;
@@ -295,9 +353,10 @@ function bookingRow(b) {
     });
   }
   return el('li', {},
+    el('span', { className: `avatar${b.mine ? ' mine' : ''}`, ariaHidden: 'true', textContent: initials(b.email) }),
     el('div', { className: 'main' },
       el('p', { className: 'name', textContent: range(b.start, b.end) }),
-      el('p', { className: 'sub', textContent: [b.email, b.ticketName, b.purpose].filter(Boolean).join(', ') })),
+      el('p', { className: 'sub', textContent: [person(b.email), b.ticketName, b.purpose].filter(Boolean).join(', ') })),
     el('span', { className: 'num', textContent: duration(b.end - b.start) }), button);
 }
 function renderTicketOptions() {
