@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#001f49">
+  <title>Įvertinkite Įkrautas pagalbą</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://tjghdihkjsdebjdvuqor.supabase.co; img-src 'self'; form-action 'self'; base-uri 'none'">
+  <link rel="icon" href="icon-512.png">
+  <link rel="stylesheet" href="apklausa.css?v=1">
+</head>
+<body>
+  <header>Įkrautas</header>
+  <main>
+    <form id="form">
+      <h1>Kaip mums sekėsi?</h1>
+      <p class="lead">Trys trumpi klausimai apie Jūsų pagalbos užklausą.</p>
+      <fieldset>
+        <legend>Kaip vertinate mūsų pagalbą?</legend>
+        <div class="stars">
+          <input type="radio" name="rating" id="r1" value="1" required><label for="r1"><span class="sr">1 – labai blogai</span></label>
+          <input type="radio" name="rating" id="r2" value="2"><label for="r2"><span class="sr">2 – blogai</span></label>
+          <input type="radio" name="rating" id="r3" value="3"><label for="r3"><span class="sr">3 – vidutiniškai</span></label>
+          <input type="radio" name="rating" id="r4" value="4"><label for="r4"><span class="sr">4 – gerai</span></label>
+          <input type="radio" name="rating" id="r5" value="5"><label for="r5"><span class="sr">5 – puikiai</span></label>
+        </div>
+        <p id="word" class="word">Pasirinkite nuo 1 iki 5</p>
+      </fieldset>
+      <fieldset>
+        <legend>Ar problema išspręsta?</legend>
+        <div class="options">
+          <label><input type="radio" name="solved" value="Taip" required>Taip</label>
+          <label><input type="radio" name="solved" value="Iš dalies">Iš dalies</label>
+          <label><input type="radio" name="solved" value="Ne">Ne</label>
+        </div>
+      </fieldset>
+      <fieldset id="improve" hidden>
+        <legend>Ką turėtume pagerinti?</legend>
+        <div class="options">
+          <label><input type="checkbox" name="improve" value="Greitis">Greitį</label>
+          <label><input type="checkbox" name="improve" value="Bendravimas">Bendravimą</label>
+          <label><input type="checkbox" name="improve" value="Sprendimo kokybė">Sprendimo kokybę</label>
+          <label><input type="checkbox" name="improve" value="Kaina">Kainą</label>
+          <label><input type="checkbox" name="improve" value="Kita">Kita</label>
+        </div>
+      </fieldset>
+      <label class="q" for="comment">Komentaras <span>(nebūtina)</span></label>
+      <textarea id="comment" rows="4" maxlength="1000"></textarea>
+      <p id="msg" role="alert"></p>
+      <button id="go">Siųsti įvertinimą</button>
+      <p class="note">Atsakymą matys tik Įkrautas darbuotojai.</p>
+    </form>
+    <section id="done" hidden tabindex="-1">
+      <h1 id="done-title">Ačiū!</h1>
+      <p id="done-text">Jūsų įvertinimas gautas.</p>
+    </section>
+  </main>
+  <script src="config.js"></script>
+  <script src="apklausa.js?v=1"></script>
+</body>
+</html>
